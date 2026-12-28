@@ -1,0 +1,46 @@
+# Runs on every pull request and every push to main.
+# A pull request can only be merged when this is green (set branch protection on GitHub).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # A real Postgres for the tests: isolation and concurrency can't be tested with mocks.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: minispot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      # Uses apps/api/.env.test, whose URLs match the service above.
+      - run: npm run db:deploy:test
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

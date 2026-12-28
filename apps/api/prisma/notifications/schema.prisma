@@ -1,0 +1,101 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// NOTIFICATIONS — Postgres schema "notifications"
+//
+// Owns: a small local copy of each daycare's display info, the log of every
+// email (sent, scheduled or cancelled) and the list of events already handled.
+//
+// This service never queries identity or scheduling. It learns everything from
+// events. That is the price — and the lesson — of one database per service.
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider        = "prisma-client"
+  previewFeatures = ["partialIndexes"]
+  output          = "../../src/generated/notifications"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["notifications"]
+}
+
+enum EmailKind {
+  BOOKING_RECEIVED // US-13, auto-confirm off
+  BOOKING_CONFIRMED
+  BOOKING_RESCHEDULED
+  BOOKING_CANCELLED
+  REMINDER
+  STAFF_INVITE
+
+  @@schema("notifications")
+}
+
+enum EmailStatus {
+  SCHEDULED // waiting for its send time (reminders)
+  QUEUED
+  SENT
+  FAILED
+  CANCELLED // booking cancelled or moved before the reminder time
+
+  @@schema("notifications")
+}
+
+enum EmailLocale {
+  fr
+  en
+
+  @@schema("notifications")
+}
+
+/// Read model built from organization.* and settings.updated events,
+/// so emails can say "Garderie des Lilas, mardi 10 h 00" without asking
+/// another service.
+model TenantDirectory {
+  organizationId String      @id @db.Uuid
+  name           String
+  slug           String
+  locale         EmailLocale @default(fr)
+  timezone       String      @default("America/Toronto")
+  updatedAt      DateTime    @updatedAt @db.Timestamptz(3)
+
+  @@schema("notifications")
+}
+
+model EmailMessage {
+  id                String      @id @default(uuid(7)) @db.Uuid
+  organizationId    String      @db.Uuid
+  bookingId         String?     @db.Uuid
+  kind              EmailKind
+  status            EmailStatus
+  /// Erased with the booking's personal data.
+  recipientEmail    String?
+  locale            EmailLocale
+  /// Makes sending idempotent, e.g. "reminder:<bookingId>:<startsAt>".
+  /// A second attempt to create the same email hits the unique index.
+  dedupeKey         String      @unique
+  scheduledFor      DateTime?   @db.Timestamptz(3)
+  sentAt            DateTime?   @db.Timestamptz(3)
+  providerMessageId String?
+  attempts          Int         @default(0)
+  lastError         String?
+  purgedAt          DateTime?   @db.Timestamptz(3)
+  createdAt         DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime    @updatedAt @db.Timestamptz(3)
+
+  @@index([organizationId, createdAt])
+  @@index([bookingId])
+  /// The reminder sweeper asks "which SCHEDULED emails are due now?" every minute.
+  @@index([scheduledFor], map: "EmailMessage_due_idx", where: { status: "SCHEDULED" })
+  @@schema("notifications")
+}
+
+/// Inbox: ids of broker events already handled. Messages can arrive twice
+/// (at-least-once delivery); the handler inserts here first and skips if the
+/// id already exists.
+model ProcessedEvent {
+  eventId     String   @id @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@schema("notifications")
+}

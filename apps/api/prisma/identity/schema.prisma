@@ -1,0 +1,145 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// IDENTITY & TENANCY — Postgres schema "identity"
+//
+// Owns: who a person is, which daycares exist, who belongs to which daycare,
+// login sessions and staff invitations.
+//
+// Other services never read these tables. They receive what they need through
+// events (organization.created, organization.updated, …) written to the
+// outbox below, and they store only organizationId / userId as plain UUIDs.
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider        = "prisma-client"
+  previewFeatures = ["partialIndexes"]
+  output          = "../../src/generated/identity"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["identity"]
+}
+
+enum Role {
+  OWNER
+  STAFF
+
+  @@schema("identity")
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+
+  @@schema("identity")
+}
+
+enum Locale {
+  fr
+  en
+
+  @@schema("identity")
+}
+
+model User {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// Always stored lowercase (enforced by a CHECK constraint).
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  memberships        Membership[]
+  sessions           Session[]
+  invitationsCreated Invitation[] @relation("InvitedBy")
+
+  @@schema("identity")
+}
+
+model Organization {
+  id        String             @id @default(uuid(7)) @db.Uuid
+  name      String
+  /// URL name of the public page, e.g. "garderie-des-lilas".
+  slug      String             @unique
+  locale    Locale             @default(fr)
+  status    OrganizationStatus @default(ACTIVE)
+  createdAt DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime           @updatedAt @db.Timestamptz(3)
+
+  memberships Membership[]
+  invitations Invitation[]
+
+  @@schema("identity")
+}
+
+model Membership {
+  userId         String   @db.Uuid
+  organizationId String   @db.Uuid
+  role           Role
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@index([organizationId])
+  @@schema("identity")
+}
+
+model Session {
+  id                   String   @id @default(uuid(7)) @db.Uuid
+  /// SHA-256 of the random cookie value, hex encoded. The raw value is never stored.
+  tokenHash            String   @unique @db.Char(64)
+  userId               String   @db.Uuid
+  /// The daycare this session is currently working in (a user can belong to several).
+  activeOrganizationId String?  @db.Uuid
+  expiresAt            DateTime @db.Timestamptz(3)
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@schema("identity")
+}
+
+model Invitation {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  organizationId  String    @db.Uuid
+  /// Lowercase, like User.email.
+  email           String
+  role            Role      @default(STAFF)
+  tokenHash       String    @unique @db.Char(64)
+  invitedByUserId String    @db.Uuid
+  expiresAt       DateTime  @db.Timestamptz(3)
+  acceptedAt      DateTime? @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User         @relation("InvitedBy", fields: [invitedByUserId], references: [id], onDelete: Cascade)
+
+  /// US-05: at most one open invitation per email per daycare. Re-inviting
+  /// updates the open row (new token, new expiry) instead of adding one.
+  @@unique([organizationId, email], map: "Invitation_open_unique", where: { acceptedAt: null })
+  @@index([organizationId])
+  @@schema("identity")
+}
+
+/// Transactional outbox: events written in the same transaction as the change,
+/// then published to the message broker by a relay.
+model OutboxEvent {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  /// e.g. "organization.created", "organization.updated", "invitation.created"
+  type           String
+  aggregateId    String    @db.Uuid
+  payload        Json
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  publishedAt    DateTime? @db.Timestamptz(3)
+  attempts       Int       @default(0)
+
+  /// Partial index: only unpublished rows, oldest first, for the relay.
+  @@index([createdAt], map: "OutboxEvent_unpublished_idx", where: { publishedAt: null })
+  @@schema("identity")
+}
