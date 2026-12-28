@@ -1,0 +1,228 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SCHEDULING — Postgres schema "scheduling"
+//
+// Owns: booking settings, services, opening hours, closures, bookings and the
+// booking history. Everything the double-booking check needs lives here, so
+// that check stays one local transaction.
+//
+// organizationId and userId are plain UUIDs owned by the identity service:
+// there are deliberately NO foreign keys to identity tables, so this schema can
+// move to its own database later without changes.
+//
+// Inside this schema, child rows reference their parent with a COMPOSITE key
+// (organizationId, id). That makes it impossible, at the database level, for a
+// booking of daycare A to point to a service of daycare B.
+// ─────────────────────────────────────────────────────────────────────────────
+
+generator client {
+  provider        = "prisma-client"
+  previewFeatures = ["partialIndexes"]
+  output          = "../../src/generated/scheduling"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["scheduling"]
+}
+
+enum AgeGroup {
+  POUPONS // babies, under 18 months
+  TODDLERS // 18 months and up
+  PRESCHOOL
+
+  @@schema("scheduling")
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+
+  @@schema("scheduling")
+}
+
+enum BookingSource {
+  PUBLIC // made by a parent on the public page
+  STAFF // added by hand from the dashboard (US-14)
+
+  @@schema("scheduling")
+}
+
+enum ParentLocale {
+  fr
+  en
+
+  @@schema("scheduling")
+}
+
+enum BookingAction {
+  CREATED
+  CONFIRMED
+  RESCHEDULED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+  PURGED
+
+  @@schema("scheduling")
+}
+
+enum ActorType {
+  PARENT
+  STAFF
+  SYSTEM
+
+  @@schema("scheduling")
+}
+
+/// One row per daycare, created when the "organization.created" event arrives.
+model SchedulingSettings {
+  organizationId   String   @id @db.Uuid
+  /// IANA timezone used to turn opening hours into real instants.
+  timezone         String   @default("America/Toronto")
+  /// US-13: new public bookings start CONFIRMED instead of PENDING.
+  autoConfirm      Boolean  @default(false)
+  /// Public page only; staff bookings ignore it (US-14).
+  minNoticeMinutes Int      @default(120)
+  horizonDays      Int      @default(60)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  @@schema("scheduling")
+}
+
+model Service {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  name           String
+  description    String?
+  durationMin    Int
+  /// Families per slot. 1 = exclusive slot.
+  capacity       Int       @default(1)
+  ageGroup       AgeGroup?
+  /// Services with bookings are archived, never deleted (US-04).
+  archivedAt     DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  bookings Booking[]
+
+  /// Target of the composite foreign key from Booking.
+  @@unique([organizationId, id])
+  @@index([organizationId])
+  @@schema("scheduling")
+}
+
+/// Weekly opening hours. Minutes since midnight in the daycare's timezone:
+/// 07:30 = 450, 17:00 = 1020. Integers make the slot math and the
+/// "no overlapping intervals" constraint simple.
+model AvailabilityRule {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  /// 0 = Sunday … 6 = Saturday (same as JavaScript's getDay()).
+  dayOfWeek      Int      @db.SmallInt
+  startMinute    Int      @db.SmallInt
+  endMinute      Int      @db.SmallInt
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([organizationId, dayOfWeek])
+  @@schema("scheduling")
+}
+
+model BlockedDate {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  organizationId String   @db.Uuid
+  /// A calendar day in the daycare's timezone (no time part).
+  date           DateTime @db.Date
+  reason         String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([organizationId, date])
+  @@schema("scheduling")
+}
+
+model Booking {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  organizationId  String        @db.Uuid
+  serviceId       String        @db.Uuid
+  startsAt        DateTime      @db.Timestamptz(3)
+  endsAt          DateTime      @db.Timestamptz(3)
+  /// Copied from the service at booking time, so later edits don't rewrite history.
+  durationMin     Int
+  /// true when the service had capacity 1 at booking time. Only exclusive,
+  /// active bookings take part in the overlap exclusion constraint.
+  exclusive       Boolean
+  status          BookingStatus
+  source          BookingSource
+
+  // Personal data — nullable because it is erased after the retention period.
+  parentName      String?
+  parentEmail     String?
+  parentPhone     String?
+  childAgeGroup   AgeGroup?
+  /// Language for this family's emails (US-12).
+  parentLocale    ParentLocale  @default(fr)
+
+  /// Sent by the browser as the Idempotency-Key header; unique per daycare.
+  idempotencyKey  String?       @db.Uuid
+  /// SHA-256 of the "manage my visit" link token (US-11).
+  manageTokenHash String?       @unique @db.Char(64)
+  /// Staff member who added the booking by hand (identity user id, no FK).
+  createdByUserId String?       @db.Uuid
+
+  confirmedAt     DateTime?     @db.Timestamptz(3)
+  cancelledAt     DateTime?     @db.Timestamptz(3)
+  /// Set when personal fields are erased.
+  purgedAt        DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  service Service        @relation(fields: [organizationId, serviceId], references: [organizationId, id], onDelete: Restrict)
+  events  BookingEvent[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, startsAt])
+  @@index([serviceId, startsAt])
+  /// Retention job: bookings that ended before X and still hold personal data.
+  @@index([endsAt], map: "Booking_purge_due_idx", where: { purgedAt: null })
+  // The exclusion constraint and CHECKs are in the custom SQL migration.
+  @@schema("scheduling")
+}
+
+/// Append-only history: who did what to a booking, and when.
+model BookingEvent {
+  id               String         @id @default(uuid(7)) @db.Uuid
+  organizationId   String         @db.Uuid
+  bookingId        String         @db.Uuid
+  action           BookingAction
+  actorType        ActorType
+  actorUserId      String?        @db.Uuid
+  fromStatus       BookingStatus?
+  toStatus         BookingStatus?
+  previousStartsAt DateTime?      @db.Timestamptz(3)
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [organizationId, bookingId], references: [organizationId, id], onDelete: Cascade)
+
+  @@index([organizationId, bookingId, createdAt])
+  @@schema("scheduling")
+}
+
+/// Same outbox pattern as identity: booking.created, booking.confirmed,
+/// booking.rescheduled, booking.cancelled, settings.updated …
+model OutboxEvent {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  organizationId String    @db.Uuid
+  type           String
+  aggregateId    String    @db.Uuid
+  payload        Json
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  publishedAt    DateTime? @db.Timestamptz(3)
+  attempts       Int       @default(0)
+
+  @@index([createdAt], map: "OutboxEvent_unpublished_idx", where: { publishedAt: null })
+  @@schema("scheduling")
+}
