@@ -236,8 +236,8 @@ describe("daylight-saving days (NFR-09)", () => {
 
 describe("other timezones and bad input", () => {
   it("uses the daycare's timezone", () => {
-    const { slots } = computeSlots(input({ timezone: "America/Vancouver" }))[0]!;
-    expect(slots[0]!.startsAt).toEqual(at("2026-12-07T17:00:00Z"));
+    const { slots } = computeSlots(input({ timezone: "America/Halifax" }))[0]!;
+    expect(slots[0]!.startsAt).toEqual(at("2026-12-07T13:00:00Z"));
   });
 
   it.each([
