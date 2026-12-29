@@ -13,8 +13,8 @@
     "prisma:generate": "prisma generate --config prisma.identity.config.ts && prisma generate --config prisma.scheduling.config.ts && prisma generate --config prisma.notifications.config.ts",
     "db:deploy": "node scripts/db-deploy.mjs .env",
     "db:deploy:test": "node scripts/db-deploy.mjs .env.test",
-    "db:seed": "tsx --env-file-if-exists=.env prisma/seed.ts",
-    "sessions:cleanup": "tsx --env-file-if-exists=.env src/scripts/cleanup-sessions.ts"
+    "db:seed": "npm run prisma:generate && tsx --env-file-if-exists=.env prisma/seed.ts",
+    "sessions:cleanup": "npm run prisma:generate && tsx --env-file-if-exists=.env src/scripts/cleanup-sessions.ts"
   },
   "dependencies": {
     "@minispot/shared": "^0.1.0",
