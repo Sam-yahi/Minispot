@@ -13,12 +13,24 @@ Object.assign(process.env, testEnv);
 
 export default defineConfig({
   test: {
-    env: { ...testEnv, NODE_ENV: "test" },
-    include: ["tests/**/*.test.ts"],
-    globalSetup: ["tests/global-setup.ts"],
-    setupFiles: ["tests/setup.ts"],
-    // One file at a time: they share one test database.
+    // One file at a time: the API tests share one test database.
     fileParallelism: false,
-    testTimeout: 20_000,
+    projects: [
+      {
+        // Pure functions: no database, no HTTP. Runs in about a second, even
+        // without Docker: npx vitest --project unit
+        test: { name: "unit", include: ["tests/unit/**/*.test.ts"] },
+      },
+      {
+        test: {
+          name: "api",
+          env: { ...testEnv, NODE_ENV: "test" },
+          include: ["tests/*.test.ts"],
+          globalSetup: ["tests/global-setup.ts"],
+          setupFiles: ["tests/setup.ts"],
+          testTimeout: 20_000,
+        },
+      },
+    ],
   },
 });
