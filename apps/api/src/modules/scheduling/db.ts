@@ -98,3 +98,6 @@ export function forTenant(organizationId: string) {
 }
 
 export type TenantSchedulingDb = ReturnType<typeof forTenant>;
+
+/** What repositories need: the tenant client and its transactions both fit. */
+export type TenantQueries = Pick<TenantSchedulingDb, "service" | "booking" | "$queryRaw">;

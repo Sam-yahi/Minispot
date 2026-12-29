@@ -1,6 +1,7 @@
 import type { MeResponse } from "@minispot/shared";
 import request from "supertest";
 import { createApp } from "../src/app";
+import { sql } from "./db";
 
 export const app = createApp();
 
@@ -31,4 +32,15 @@ export function sessionCookieFrom(res: request.Response): string | undefined {
   const header = res.headers["set-cookie"] as unknown as string[] | undefined;
   const cookie = header?.find((c) => c.startsWith("minispot_session="));
   return cookie?.split(";")[0]?.split("=")[1];
+}
+
+/** Logs in a new user who is STAFF (not owner) of an existing daycare. */
+export async function addStaff(organizationId: string) {
+  const { agent, userId } = await registerOwner();
+  await sql(
+    `INSERT INTO identity."Membership" ("userId", "organizationId", role) VALUES ($1, $2, 'STAFF')`,
+    [userId, organizationId],
+  );
+  await agent.post("/auth/active-organization").send({ organizationId }).expect(200);
+  return { agent, userId };
 }
